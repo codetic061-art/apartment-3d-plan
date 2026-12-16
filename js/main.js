@@ -6,12 +6,13 @@ import { LineSegmentsGeometry } from 'three/addons/lines/LineSegmentsGeometry.js
 import { LineMaterial } from 'three/addons/lines/LineMaterial.js';
 
 import { PAPER, INK, GROUND_Y, CUT_PLAN, CUT_OPEN, SUN_ELEV, SUN_HEADING, ROOMS, CONFIG } from './plan.js';
-import { CUT, SWEEP_PLANES, setRoomReveal, setAllRoomsReveal, makeMaterials, texturesReady, setAnisotropy, contactShadowMaterial } from './materials.js';
+import { U, CUT, SWEEP_PLANES, setRoomReveal, setAllRoomsReveal, makeMaterials, texturesReady, setAnisotropy, contactShadowMaterial } from './materials.js';
 import { buildHouse } from './house.js';
 import { buildSheet } from './sheet.js';
 import { makeRig } from './rig.js';
 import { CollisionWorld, FirstPersonController } from './walk.js';
 import { createMeasureTool } from './measure.js';
+import { createMirrors } from './mirrors.js';
 import { createDoorSystem } from './doors.js';
 
 const params = new URLSearchParams(location.search);
@@ -39,8 +40,12 @@ setAnisotropy(renderer.capabilities.getMaxAnisotropy());
 const scene = new THREE.Scene();
 scene.background = new THREE.Color(PAPER);
 scene.fog = new THREE.Fog(new THREE.Color(PAPER), 4000, 9000);
-scene.environment = new THREE.PMREMGenerator(renderer).fromScene(new RoomEnvironment(), 0.04).texture;
-scene.environmentIntensity = 0.50;
+const pmrem = new THREE.PMREMGenerator(renderer);
+const studio = new RoomEnvironment();
+scene.environment = pmrem.fromScene(studio, 0.06).texture;
+scene.environmentIntensity = 0.37;
+studio.dispose();
+pmrem.dispose();
 
 const camera = new THREE.PerspectiveCamera(2, window.innerWidth / window.innerHeight, 1, 5000);
 camera.rotation.order = 'YXZ';
@@ -79,7 +84,7 @@ const planesFor = (room, cut = false) => {
   if (SWEEP_PLANES[room]) p.push(SWEEP_PLANES[room]);
   return p;
 };
-const lineMats = [];
+const inkLines = new THREE.Group();
 function lines(kind, room, positions) {
   if (!positions || positions.length === 0) return new THREE.Group();
   const k = LINE[kind];
@@ -96,10 +101,8 @@ function lines(kind, room, positions) {
     gapSize: 0.2,
     clippingPlanes: planesFor(room, k.cut),
   });
-  lineMats.push(m);
   const l = new LineSegments2(g, m);
   if (k.dashed) l.computeLineDistances();
-  l.frustumCulled = false;
   l.renderOrder = 1;
   return l;
 }
@@ -113,13 +116,13 @@ const house = new THREE.Group();
 const roofGroup = new THREE.Group();
 const shellMeshes = [];
 scene.add(house);
-house.add(roofGroup);
+house.add(roofGroup, inkLines);
+const mirrors = createMirrors(renderer, scene, camera);
 
 const solid = (geo, mat, parent = house, shadows = true, isShell = false) => {
   const m = new THREE.Mesh(geo, mat);
   m.castShadow = shadows;
   m.receiveShadow = shadows;
-  m.frustumCulled = false; // ensures GPU shaders & textures warm up before entering any room
   parent.add(m);
   if (isShell) shellMeshes.push(m);
   return m;
@@ -128,23 +131,27 @@ const solid = (geo, mat, parent = house, shadows = true, isShell = false) => {
 for (const key in H.shell.geos) solid(H.shell.geos[key], M[key], house, true, true);
 for (const key in H.roof.geos) solid(H.roof.geos[key], key === 'ceiling' ? M.ceiling : M.facadePlaster, roofGroup, true);
 for (const key in H.kit.b) {
-  const mat = key.split('|')[1];
+  const [room, mat] = key.split('|');
   const mesh = solid(H.bucketToGeometry(H.kit.b[key]), M[mat], house, mat !== 'glass' && mat !== 'lamp');
   if (mat === 'glass') mesh.renderOrder = 3;
+  if (mat === 'mirror') mirrors.add(mesh, room);
 }
-for (const room in H.shell.edges) house.add(lines('structure', room, H.shell.edges[room]));
+for (const key in H.fixtures.b) {
+  solid(H.bucketToGeometry(H.fixtures.b[key]), M[key.split('|')[1]], roofGroup, false);
+}
+for (const room in H.shell.edges) inkLines.add(lines('structure', room, H.shell.edges[room]));
 for (const room in H.roof.edges) roofGroup.add(lines('structure', room, H.roof.edges[room]));
-for (const room in H.kit.e) house.add(lines('furniture', room, H.kit.e[room]));
+for (const room in H.kit.e) inkLines.add(lines('furniture', room, H.kit.e[room]));
 
 const collisionWorld = new CollisionWorld(H.wallSegments, H.doorCarves, H.obstacles);
-const doorSystem = createDoorSystem(M, planesFor, collisionWorld);
+const doorSystem = createDoorSystem(M, collisionWorld);
 house.add(doorSystem.group);
 const fpController = new FirstPersonController(camera, canvas, collisionWorld);
 const measureTool = createMeasureTool(scene, camera, canvas, shellMeshes, H.wallSegments);
 
 // Soft contact shadows under key furniture (10.00 x 17.00 m layout)
 const contact = (x0, n0, x1, n1, y, strength) => {
-  const m = new THREE.Mesh(new THREE.PlaneGeometry(x1 - x0, n1 - n0), contactShadowMaterial(strength));
+  const m = new THREE.Mesh(new THREE.PlaneGeometry(x1 - x0 + 0.32, n1 - n0 + 0.32), contactShadowMaterial(strength));
   m.rotation.x = -Math.PI / 2;
   m.position.set((x0 + x1) / 2, y, -(n0 + n1) / 2);
   m.renderOrder = 2;
@@ -153,6 +160,8 @@ const contact = (x0, n0, x1, n1, y, strength) => {
 contact(-4.65, 0.90, -3.78, 2.86, 0.021, 0.45);
 contact(-2.40, 0.95, -1.58, 2.84, 0.021, 0.45);
 contact(-3.45, 1.40, -2.70, 2.46, 0.021, 0.42);
+contact(-3.90, 2.78, -2.30, 3.72, 0.021, 0.48);
+contact(-3.90, 0.15, -2.30, 1.10, 0.021, 0.48);
 contact(-0.25, 0.65, 1.20, 3.15, 0.008, 0.38);
 contact(2.75, 0.85, 4.78, 2.60, 0.008, 0.45);
 contact(2.60, 3.80, 4.30, 5.50, 0.008, 0.45);
@@ -164,32 +173,33 @@ contact(2.80, 11.72, 4.78, 13.42, 0.008, 0.45);
 // ---------------------------------------------------------------------------
 const el = (SUN_ELEV * Math.PI) / 180;
 const sunDir = new THREE.Vector3(SUN_HEADING[0] * Math.cos(el), -Math.sin(el), SUN_HEADING[1] * Math.cos(el)).normalize();
-const sun = new THREE.DirectionalLight(0xffdfb8, 5.8);
+const sun = new THREE.DirectionalLight(0xffead0, 4.6);
 sun.target.position.set(0, 0.8, -7.0);
 sun.position.copy(sun.target.position).addScaledVector(sunDir, -60);
 sun.castShadow = true;
-sun.shadow.mapSize.set(4096, 4096);
+const shadowSize = Math.min(renderer.capabilities.maxTextureSize, window.innerWidth < 768 ? 2048 : 4096);
+sun.shadow.mapSize.set(shadowSize, shadowSize);
 Object.assign(sun.shadow.camera, { left: -13, right: 13, top: 15, bottom: -15, near: 10, far: 130 });
 sun.shadow.bias = -0.00025;
 sun.shadow.normalBias = 0.015;
 scene.add(sun, sun.target);
 
-scene.add(new THREE.HemisphereLight(0xf1f5fc, 0xd4c6b0, 0.85));
+scene.add(new THREE.HemisphereLight(0xe1eeff, 0xd6c3ad, 0.71));
 
 const interiorLights = [
-  [0xffe6c4, 4.0, 10, -2.95, 2.45, -1.9],
-  [0xffe6c4, 3.8, 10, 0.45, 2.45, -1.9],
-  [0xffeed8, 3.4, 8, 3.20, 2.45, -1.85],
+  [0xffebd4, 4.0, 10, -2.95, 2.45, -1.9],
+  [0xffebd4, 3.8, 10, 0.45, 2.45, -1.9],
+  [0xffefdf, 3.4, 8, 3.20, 2.45, -1.85],
   [0xf6f8ff, 3.6, 9, -3.45, 2.45, -7.5],
-  [0xffe6c4, 3.2, 9, -1.45, 2.45, -6.8],
-  [0xffeed8, 3.0, 8, -0.10, 2.45, -6.1],
-  [0xffe6c4, 3.4, 9, 3.25, 2.45, -5.1],
+  [0xffebd4, 3.2, 9, -1.45, 2.45, -6.8],
+  [0xffefdf, 3.0, 8, -0.10, 2.45, -6.1],
+  [0xffebd4, 3.4, 9, 3.25, 2.45, -5.1],
   [0xf5f8ff, 3.2, 9, 0.0, 2.45, -12.8],
   [0xf5f8ff, 3.2, 9, 3.25, 2.45, -12.4],
   [0xf5f8ff, 3.2, 9, -3.05, 2.45, -12.2],
 ];
 for (const [col, inten, dist, lx, ly, lz] of interiorLights) {
-  const pl = new THREE.PointLight(col, inten, dist, 2);
+  const pl = new THREE.PointLight(col, inten * 0.88, dist * 0.55, 2);
   pl.position.set(lx, ly, lz);
   scene.add(pl);
 }
@@ -228,6 +238,7 @@ function rebuildSheet() {
     const [kind, room] = key.split('|');
     sheetGroup.add(lines(kind, room, sheet.lines[key]));
   }
+  sheetGroup.visible = !fullFinish;
   scene.add(sheetGroup);
 }
 
@@ -264,27 +275,36 @@ const ctaFp = document.getElementById('cta-fp');
 const sp = (v) => Math.round(v).toString().replace(/\B(?=(\d{3})+(?!\d))/g, ' ');
 let last = null;
 
+let fullFinish = false;
 function applyFinish(oTour = null) {
-  if (finishMode === 'pbr') {
-    setAllRoomsReveal(1);
-    grain.style.opacity = '0';
-  } else if (finishMode === 'ink') {
-    setAllRoomsReveal(0);
-    grain.style.opacity = '0.5';
+  const guided = (viewMode === 'tour' || viewMode === 'sheet') && oTour;
+  const reveal = finishMode === 'ink' ? 0 : finishMode === 'pbr' ? 1
+    : guided ? oTour.reveals.reception : viewMode === 'top' ? 0 : 1;
+  if (guided && finishMode === 'auto') {
+    for (const r of ROOMS) setRoomReveal(r.key, oTour.reveals[r.key] ?? 0);
   } else {
-    if ((viewMode === 'tour' || viewMode === 'sheet') && oTour) {
-      for (const r of ROOMS) setRoomReveal(r.key, oTour.reveals[r.key] ?? 0);
-      const rec = oTour.reveals.reception ?? 0;
-      grain.style.opacity = (0.5 * (1 - rec)).toFixed(3);
-    } else if (viewMode === 'top') {
-      setAllRoomsReveal(0);
-      grain.style.opacity = '0.5';
-    } else {
-      setAllRoomsReveal(1);
-      grain.style.opacity = '0';
-    }
+    setAllRoomsReveal(reveal);
   }
-  renderer.shadowMap.needsUpdate = true;
+  U.uOutsideInk.value = 1 - reveal;
+  grain.style.opacity = (0.5 * (1 - reveal)).toFixed(3);
+  fullFinish = reveal >= 1;
+  inkLines.visible = !fullFinish;
+  if (sheetGroup) sheetGroup.visible = !fullFinish;
+}
+
+let shadowRoof, shadowRevision, lastShadowTime = 0;
+function renderFrame() {
+  // World-space shadows don't change when only the camera moves.
+  const now = performance.now();
+  const refresh = CAPTURE || now - lastShadowTime > 100 || !doorSystem.moving;
+  if (shadowRoof !== roofGroup.visible || (refresh && shadowRevision !== doorSystem.revision)) {
+    lastShadowTime = now;
+    renderer.shadowMap.needsUpdate = true;
+    shadowRoof = roofGroup.visible;
+    shadowRevision = doorSystem.revision;
+  }
+  mirrors.update(fullFinish && CUT.constant >= CONFIG.wallHeight, shadowRevision, roofGroup.visible);
+  renderer.render(scene, camera);
 }
 
 function updateHud(fov, y, cutVal) {
@@ -313,7 +333,7 @@ function drawTour(s) {
 
   doorSystem.update(camera.position, CAPTURE ? 1.0 : 1 / 30, s <= 0.12 ? 'sheet' : 'tour');
 
-  renderer.render(scene, camera);
+  renderFrame();
   updateHud(o.fov, o.y, o.cut);
 
   if (ctaFp) ctaFp.classList.toggle('on', viewMode === 'tour' && s >= 0.96);
@@ -370,6 +390,8 @@ function killCameraTweens() {
 
 function animateCameraTo(pos, target, fov) {
   killCameraTweens();
+  roofGroup.visible = ceilingVisible;
+  applyFinish();
   if (CAPTURE) {
     camera.position.set(pos[0], pos[1], pos[2]);
     controls.target.set(target[0], target[1], target[2]);
@@ -377,27 +399,16 @@ function animateCameraTo(pos, target, fov) {
     camera.updateProjectionMatrix();
     controls.update();
     clampRoomOrbit();
-    renderer.render(scene, camera);
+    renderFrame();
     updateHud(camera.fov, camera.position.y, CUT.constant);
     return;
   }
   gsap.to(camera.position, { x: pos[0], y: pos[1], z: pos[2], duration: 0.75, ease: 'power3.out' });
   gsap.to(controls.target, { x: target[0], y: target[1], z: target[2], duration: 0.75, ease: 'power3.out' });
+  // The GSAP ticker already updates controls and renders once per frame.
   gsap.to(camera, {
-    fov,
-    duration: 0.75,
-    ease: 'power3.out',
-    onUpdate: () => {
-      camera.updateProjectionMatrix();
-      controls.update();
-      clampRoomOrbit();
-      renderer.render(scene, camera);
-    },
-    onComplete: () => {
-      controls.update();
-      clampRoomOrbit();
-      renderer.render(scene, camera);
-    },
+    fov, duration: 0.75, ease: 'power3.out',
+    onUpdate: () => camera.updateProjectionMatrix(),
   });
 }
 
@@ -438,7 +449,7 @@ function setMode(mode) {
     scene.fog.far = 220;
     applyFinish();
     fpController.enable(activeRoomKey);
-    renderer.render(scene, camera);
+    renderFrame();
     updateHud(camera.fov, camera.position.y, CUT.constant);
   } else {
     if (lenis) lenis.stop();
@@ -479,8 +490,6 @@ function setMode(mode) {
       CUT.constant = finishMode === 'pbr' ? CUT_OPEN : CUT_PLAN;
       animateCameraTo([0.0, 56.0, -6.01], [0.0, 0.0, -6.0], 21);
     }
-    roofGroup.visible = ceilingVisible;
-    applyFinish();
   }
   syncUI();
 }
@@ -496,7 +505,7 @@ function focusRoom(key) {
 
   if (viewMode === 'fp') {
     fpController.spawnInRoom(key);
-    renderer.render(scene, camera);
+    renderFrame();
     syncUI();
     return;
   }
@@ -515,9 +524,7 @@ function focusRoom(key) {
   scene.fog.near = 80;
   scene.fog.far = 220;
   ceilingVisible = true;
-  roofGroup.visible = true;
   CUT.constant = CUT_OPEN;
-  applyFinish();
   animateCameraTo(rm.focus.pos, rm.focus.target, 58);
   syncUI();
 }
@@ -547,21 +554,21 @@ function tick() {
 
   if (viewMode === 'tour' || viewMode === 'sheet') {
     const stepMode = viewMode === 'sheet' || proxy.s <= 0.12 ? 'sheet' : 'tour';
-    const before = doorSystem.getState().map((d) => d.progress);
+    const before = doorSystem.revision;
     if (proxy.s !== drawn) {
       drawn = proxy.s;
       drawTour(drawn);
     } else {
       doorSystem.update(camera.position, dt, stepMode);
-      const changed = doorSystem.getState().some((d, i) => Math.abs(d.progress - before[i]) > 0.002);
-      if (changed) renderer.render(scene, camera);
+      const changed = before !== doorSystem.revision;
+      if (changed) renderFrame();
     }
   } else if (viewMode === 'fp') {
     doorSystem.update(camera.position, dt, 'fp');
     fpController.step(dt);
     roofGroup.visible = ceilingVisible;
     CUT.constant = CUT_OPEN;
-    renderer.render(scene, camera);
+    renderFrame();
     updateHud(camera.fov, camera.position.y, CUT.constant);
   } else {
     doorSystem.update(camera.position, dt, viewMode);
@@ -573,7 +580,7 @@ function tick() {
       CUT.constant = CUT_OPEN;
     }
     roofGroup.visible = ceilingVisible;
-    renderer.render(scene, camera);
+    renderFrame();
     updateHud(camera.fov, camera.position.y, CUT.constant);
   }
 }
@@ -615,6 +622,7 @@ function wireControls() {
     const order = ['auto', 'pbr', 'ink'];
     finishMode = order[(order.indexOf(finishMode) + 1) % order.length];
     applyFinish(viewMode === 'tour' || viewMode === 'sheet' ? rig.at(proxy.s) : null);
+    renderFrame();
     syncUI();
   });
 
@@ -631,7 +639,7 @@ function wireControls() {
       if (selEl) selEl.value = 'bedroom2';
       setMode('fp');
       fpController.spawnAt(cx, cn, cyaw, cpitch);
-      renderer.render(scene, camera);
+      renderFrame();
     });
   }
 
@@ -651,7 +659,7 @@ function wireControls() {
     const hits = doorRay.intersectObjects(doorSystem.pickMeshes, false);
     if (hits.length > 0 && hits[0].object.userData.doorIndex !== undefined) {
       doorSystem.toggleByIndex(hits[0].object.userData.doorIndex);
-      renderer.render(scene, camera);
+      renderFrame();
     }
   });
 
@@ -673,7 +681,7 @@ async function boot() {
   const pct = document.getElementById('loading-pct');
 
   await Promise.race([
-    Promise.all([
+    Promise.allSettled([
       document.fonts.load('400 20px "IBM Plex Mono"'),
       document.fonts.load('500 20px "IBM Plex Mono"'),
       document.fonts.load('400 40px "Instrument Serif"'),
@@ -695,10 +703,11 @@ async function boot() {
 
   // GPU Pre-Warmup: compile all room PBR + shader programs before interaction starts
   setAllRoomsReveal(1);
+  U.uOutsideInk.value = 0;
   CUT.constant = CUT_OPEN;
   renderer.shadowMap.needsUpdate = true;
   renderer.compile(scene, camera);
-  renderer.render(scene, camera);
+  renderFrame();
 
   wireControls();
   drawTour(0);

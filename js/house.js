@@ -293,7 +293,7 @@ export function buildHouse() {
         (nz > 0.5 && cz > -0.05);
       if (isOuter && cy > 0) return 'facadePlaster';
 
-      const rm = roomAt(cx + nx * 0.05, n, cy);
+      const rm = roomAt(cx + nx * 0.05, n - nz * 0.05, cy);
       if (cy > 0 && cy < H - 0.1 && (rm === 'guestBath' || rm === 'masterBath' || rm === 'bathUpper' || (rm === 'hallCenter' && n > 5.0 && n < 7.30))) {
         return 'tileBath';
       }
@@ -322,6 +322,26 @@ export function buildHouse() {
   const obs = (x0, n0, x1, n1, maxH = 2.4) => {
     if (maxH > 0.1) obstacles.push([Math.min(x0, x1), Math.min(n0, n1), Math.max(x0, x1), Math.max(n0, n1)]);
   };
+
+  // Thin walnut casings on both sides of actual interior openings. Batch
+  // all strips into one material bucket and leave the clear width unchanged.
+  for (const [x0, n0, x1, n1] of doorCarves) {
+    if (n0 < 0.3 || n1 > 14 || Math.max(x1 - x0, n1 - n0) < 0.55) continue;
+    const alongX = x1 - x0 > n1 - n0;
+    const a = alongX ? x0 : n0, b = alongX ? x1 : n1;
+    const wall = wallSegments.find(w => w.axis === (alongX ? 'x' : 'n') &&
+      w.x0 <= (x0+x1)/2 && w.x1 >= (x0+x1)/2 && w.n0 <= (n0+n1)/2 && w.n1 >= (n0+n1)/2);
+    if (!wall) continue;
+    const lo = (alongX ? wall.n0 : wall.x0) - 0.012;
+    const hi = (alongX ? wall.n1 : wall.x1) + 0.012;
+    const trim = (start, end, y0, y1) => {
+      if (alongX) K.box('joinery', 'oakDoor', start, lo, end, hi, y0, y1, false);
+      else K.box('joinery', 'oakDoor', lo, start, hi, end, y0, y1, false);
+    };
+    trim(a - 0.047, a, 0, DH);
+    trim(b, b + 0.047, 0, DH);
+    trim(a - 0.047, b + 0.047, DH, DH + 0.047);
+  }
 
   // ---- Curved Balconies (NO chairs, only the 4 potted palms) ----
   const { left: BL, center: BC, right: BR } = BALCONIES;
@@ -419,20 +439,20 @@ export function buildHouse() {
 
   // ---- Guest Bathroom (حمام الضيوف) ----
   addToilet(K, obs, 'guestBath', -4.50, 4.98, 'S');
-  addVanityBasin(K, obs, 'guestBath', -3.55, 3.88, -2.72, 4.30, 'N');
+  addVanityBasin(K, obs, 'guestBath', -3.55, 3.88, -2.72, 4.30, 'N', 0.04);
 
   // ---- U-Shaped Kitchen Suite (مطبخ) ----
   addKitchenSuite(K, obs);
 
   // ---- Central Core: سلم Staircase + Continuous Central Bath (حمام مركزي) ----
   addStaircase(K, obs);
-  addVanityBasin(K, obs, 'hallCenter', -0.02, 5.05, 0.52, 5.68, 'W');
+  addVanityBasin(K, obs, 'hallCenter', -0.02, 5.05, 0.52, 5.68, 'W', 0.02);
   addToilet(K, obs, 'hallCenter', 0.24, 6.08, 'W');
   addShowerAssembly(K, obs, 'hallCenter', -0.06, 6.52, 0.52, 7.22, 'E');
 
   // ---- Upper Bath (حمام علوي — West WC, North door per Crop 3) ----
   addToilet(K, obs, 'bathUpper', -0.44, 9.42, 'E');
-  addVanityBasin(K, obs, 'bathUpper', 0.04, 9.02, 0.52, 9.64, 'W');
+  addVanityBasin(K, obs, 'bathUpper', 0.04, 9.02, 0.52, 9.64, 'W', 0.02);
 
   // ---- Master Suite (ماستر) + Dressing (دريسنج) + Master Bath (حمام الماستر) ----
   addBedSuite(K, obs, 'master', 2.65, 3.86, 4.25, 5.45, 'S');
@@ -440,7 +460,7 @@ export function buildHouse() {
   addWardrobe(K, obs, 'dressing', 1.60, 6.60, 2.98, 7.04, 'N');
 
   addToilet(K, obs, 'masterBath', 4.46, 7.66, 'W');
-  addVanityBasin(K, obs, 'masterBath', 3.24, 6.60, 3.96, 7.02, 'N');
+  addVanityBasin(K, obs, 'masterBath', 3.24, 6.60, 3.96, 7.02, 'N', 0.04);
   K.box('masterBath', 'stone', 4.18, 6.60, 4.78, 7.20, 0, 0.05, true);
 
   // ---- Bedroom 3 (نوم ٣) ----
@@ -472,12 +492,14 @@ export function buildHouse() {
     ['bedroom2', 3.25, 12.40],
     ['services', -3.05, 12.20],
   ];
-  for (const [rm, lx, ln] of lights) {
+  // Keep ceiling fittings separate so cutaway views never show floating lights.
+  const fixtures = new Kit();
+  for (const [, lx, ln] of lights) {
     const ring = new THREE.CylinderGeometry(0.072, 0.072, 0.008, 18);
-    K.geo(rm, 'bronze', placeGeo(ring, lx, H - 0.005, ln), null);
+    fixtures.geo('ceiling', 'bronze', placeGeo(ring, lx, H - 0.005, ln), null);
     const d = new THREE.CylinderGeometry(0.048, 0.048, 0.012, 18);
-    K.geo(rm, 'lamp', placeGeo(d, lx, H - 0.008, ln), 35);
+    fixtures.geo('ceiling', 'lamp', placeGeo(d, lx, H - 0.008, ln), null);
   }
 
-  return { shell, roof, kit: K, bucketToGeometry, wallSegments, doorCarves, obstacles };
+  return { shell, roof, kit: K, fixtures, bucketToGeometry, wallSegments, doorCarves, obstacles };
 }
