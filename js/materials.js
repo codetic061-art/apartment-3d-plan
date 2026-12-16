@@ -20,6 +20,7 @@ const sweepOf = (r) => {
 const SW = ROOMS.map(sweepOf);
 
 export const U = {
+  uOutsideInk: { value: 1 },
   uPaper: { value: raw(PAPER) },
   uInkCol: { value: raw(INK) },
   uRoomBox: { value: ROOMS.map((r) => new THREE.Vector4(r.x0, -r.n1, r.x1, -r.n0)) },
@@ -53,6 +54,7 @@ const DECL = /* glsl */ `
 #define NR ${NR}
 varying vec3 vWp;
 varying vec3 vWn;
+uniform float uOutsideInk;
 uniform vec3 uPaper;
 uniform vec3 uInkCol;
 uniform vec4 uRoomBox[NR];
@@ -77,7 +79,7 @@ int roomOf(vec3 q) {
 }
 
 float inkOf(vec3 q, int r) {
-  if (r < 0) return 1.0;
+  if (r < 0) return uOutsideInk;
   vec4 s = uRoomSweep[r];
   float d = dot(q.xz - s.xy, s.zw);
   float f = uRoomState[r].x;
@@ -88,7 +90,7 @@ float roomAO(vec3 p, vec3 nn, int r) {
   if (r < 0) return 1.0;
   vec4 b = uRoomBox[r];
   float top = uRoomState[r].y;
-  float R = 0.95;
+  float R = 0.52;
   float occ = 0.0;
   occ += (1.0 - abs(nn.x)) * (exp(-max(p.x - b.x - 0.08, 0.0) / R) + exp(-max(b.z - 0.08 - p.x, 0.0) / R));
   occ += (1.0 - abs(nn.z)) * (exp(-max(p.z - b.y - 0.08, 0.0) / R) + exp(-max(b.w - 0.08 - p.z, 0.0) / R));
@@ -119,6 +121,8 @@ const AO = /* glsl */ `
   vec3 nnA = normalize(vWn) * (gl_FrontFacing ? 1.0 : -1.0);
   vec3 qA = vWp + nnA * 0.03;
   float rao = roomAO(vWp, nnA, roomOf(qA));
+  // Tighten contact at the base of upright surfaces.
+  rao *= 1.0 - 0.28 * (1.0 - abs(nnA.y)) * (1.0 - smoothstep(0.0, 0.14, vWp.y));
   reflectedLight.indirectDiffuse *= rao;
   reflectedLight.indirectSpecular *= rao;
   reflectedLight.directDiffuse *= mix(1.0, rao, 0.35);
@@ -129,11 +133,11 @@ const INKMIX = /* glsl */ `
 {
   vec3 nnI = normalize(vWn) * (gl_FrontFacing ? 1.0 : -1.0);
   vec3 qI = vWp + nnI * 0.03;
-  float ink = inkOf(qI, roomOf(qI));
+  float ink = uOutsideInk > 0.0 ? inkOf(qI, roomOf(qI)) : 0.0;
   if (uGlass > 0.5) {
     gl_FragColor.a *= (1.0 - ink);
-  } else if (uBackInk > 0.5 && !gl_FrontFacing) {
-    gl_FragColor.rgb = uInkCol;
+  } else if (uBackInk > 0.5 && !gl_FrontFacing && ink > 0.0) {
+    gl_FragColor.rgb = mix(gl_FragColor.rgb, uInkCol, ink);
   } else {
     vec3 wash = uPaper * (1.0 - uInkTone * (abs(nnI.x) + 0.55 * abs(nnI.z)));
     gl_FragColor.rgb = mix(gl_FragColor.rgb, wash, ink);
@@ -141,7 +145,7 @@ const INKMIX = /* glsl */ `
 }
 `;
 
-export function inkAware(material, { backInk = false, glass = false, sat = 1, tint = [1, 1, 1], mean = [0.5, 0.5, 0.5], contrast = 1, ao = 0.24 } = {}) {
+export function inkAware(material, { backInk = false, glass = false, sat = 1, tint = [1, 1, 1], mean = [0.5, 0.5, 0.5], contrast = 1, ao = 0.36 } = {}) {
   material.side = THREE.DoubleSide;
   material.clippingPlanes = [CUT];
   material.polygonOffset = true;
@@ -195,52 +199,55 @@ export function contactShadowMaterial(strength = 0.45) {
       void main() {
         vec3 q = vWp + normalize(vWn) * 0.03;
         float ink = inkOf(q, roomOf(q));
-        vec2 e = smoothstep(vec2(0.0), vec2(0.5), vUv) * smoothstep(vec2(0.0), vec2(0.5), 1.0 - vUv);
+        vec2 e = smoothstep(vec2(0.0), vec2(0.24), min(vUv, 1.0 - vUv));
         float a = e.x * e.y;
-        gl_FragColor = vec4(0.05, 0.035, 0.02, a * a * uStrength * (1.0 - ink));
+        gl_FragColor = vec4(0.05, 0.035, 0.02, a * uStrength * (1.0 - ink));
       }`,
   });
 }
 
 // ---- Preloaded Texture Manager with Progress & Safe Fallback ----------------
 const loader = new THREE.TextureLoader();
-const pending = [];
+// Three shares GPU storage between textures with the same Source and sampler.
+// Keep separate UV transforms for each finish, and decode/upload each JPEG once.
+const sources = new Map();
 let maxAniso = 8;
-export const setAnisotropy = (n) => (maxAniso = n);
+export const setAnisotropy = (n) => (maxAniso = Math.min(n, 8));
 
-function fallbackCanvas(srgb) {
+function fallbackCanvas(file) {
   const c = document.createElement('canvas');
-  c.width = 4; c.height = 4;
+  c.width = c.height = 4;
   const g = c.getContext('2d');
-  g.fillStyle = srgb ? '#d8d2c6' : 'rgb(128,128,255)';
+  g.fillStyle = file.includes('_nor_') ? '#8080ff' : file.includes('_rough_') ? '#ffffff' : '#d8d2c6';
   g.fillRect(0, 0, 4, 4);
   return c;
 }
 
 function tex(file, { srgb = false, size = 1, rot = 0 } = {}) {
+  if (!sources.has(file)) {
+    const source = new THREE.Source();
+    const ready = loader.loadAsync('assets/textures/' + file)
+      .then((src) => { source.data = src.image; })
+      .catch((err) => {
+        console.warn('Texture load fallback:', file, err);
+        source.data = fallbackCanvas(file);
+      });
+    sources.set(file, { source, ready });
+  }
+  const { source, ready } = sources.get(file);
   const t = new THREE.Texture();
+  t.source = source;
   t.wrapS = t.wrapT = THREE.RepeatWrapping;
   t.repeat.set(1 / size, 1 / size);
   t.rotation = rot;
+  t.anisotropy = maxAniso;
   if (srgb) t.colorSpace = THREE.SRGBColorSpace;
-  pending.push(
-    loader
-      .loadAsync('assets/textures/' + file)
-      .then((src) => {
-        t.image = src.image;
-        t.anisotropy = maxAniso;
-        t.needsUpdate = true;
-      })
-      .catch((err) => {
-        console.warn('Texture load fallback:', file, err);
-        t.image = fallbackCanvas(srgb);
-        t.needsUpdate = true;
-      })
-  );
+  ready.then(() => { t.needsUpdate = true; });
   return t;
 }
 
 export function texturesReady(onProgress) {
+  const pending = Array.from(sources.values(), ({ ready }) => ready);
   const total = pending.length;
   if (total === 0) {
     onProgress?.(1);
@@ -346,12 +353,37 @@ function pbr(name, { size = 1, rot = 0, diff = '_diff_1k.jpg', nor = '_nor_gl_1k
 const flat = (color, { roughness = 0.8, metalness = 0, emissive = 0x000000, emissiveIntensity = 1, envMapIntensity = 0.8, ...ink } = {}) =>
   inkAware(new THREE.MeshStandardMaterial({ color, roughness, metalness, emissive, emissiveIntensity, envMapIntensity }), ink);
 
+// A small seamless two-thread weave shared by all upholstery. Mipmaps
+// average the high frequency pattern when a room is seen from above.
+function wovenFabric() {
+  const size = 256;
+  const data = new Uint8Array(size * size * 4);
+  let seed = 17;
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      seed = (seed * 16807) % 2147483647;
+      const thread = ((x >> 2) + (y >> 2)) % 2 ? x : y;
+      const v = 211 + 25 * seed / 2147483647 - (thread % 4 === 0 ? 38 : 0);
+      data.set([v, v, v, 255], (y * size + x) * 4);
+    }
+  }
+  const map = new THREE.DataTexture(data, size, size);
+  map.wrapS = map.wrapT = THREE.RepeatWrapping;
+  map.repeat.set(3.5, 3.5);
+  map.generateMipmaps = true;
+  map.magFilter = THREE.LinearFilter;
+  map.minFilter = THREE.LinearMipmapLinearFilter;
+  map.anisotropy = maxAniso;
+  map.needsUpdate = true;
+  return (color) => inkAware(new THREE.MeshStandardMaterial({ color, map, roughness: 0.91 }));
+}
+
 export function makeMaterials() {
   const M = {};
   const PLASTER = [0.44, 0.39, 0.34], LIME = [0.445, 0.33, 0.195], OAKC = [0.28, 0.19, 0.125], HIDE = [0.084, 0.026, 0.006];
 
   // Reception, dining, corridor: polished warm Crema marble (aligned with Reference B polished stone)
-  M.floor = pbr('marble_01', { size: 2.0, diff: '_diff_2k.jpg', nor: '_nor_gl_2k.jpg', normalScale: 0.35, roughness: 0.24, envMapIntensity: 0.95, mean: LIME, contrast: 0.95, sat: 0.56, tint: [1.34, 1.29, 1.18], backInk: true });
+  M.floor = pbr('marble_01', { size: 2.0, diff: '_diff_2k.jpg', nor: '_nor_gl_2k.jpg', normalScale: 0.25, roughness: 0.56, envMapIntensity: 0.95, mean: LIME, contrast: 0.95, sat: 0.56, tint: [1.18, 1.18, 1.13], backInk: true });
 
   // Galaxy Black granite: border inlays, interior plinths, kitchen countertops (Reference B)
   M.marbleDark = inkAware(
@@ -359,7 +391,8 @@ export function makeMaterials() {
       map: darkGraniteAlbedo(),
       normalMap: tex('marble_01_nor_gl_2k.jpg', { size: 1.4 }),
       roughnessMap: tex('marble_01_rough_1k.jpg', { size: 1.4 }),
-      roughness: 0.2,
+      roughness: 0.49,
+      normalScale: new THREE.Vector2(0.20, 0.20),
       metalness: 0.05,
       envMapIntensity: 1.0,
     }),
@@ -367,10 +400,10 @@ export function makeMaterials() {
   );
 
   // Bedrooms & dressing: warm honey white-oak parquet flooring
-  M.woodFloor = pbr('white_oak_veneer', { size: 1.35, diff: '_diff_2k.jpg', normalScale: 0.48, roughness: 0.52, envMapIntensity: 0.65, mean: OAKC, contrast: 0.95, sat: 0.92, tint: [1.26, 1.17, 1.04], backInk: true });
+  M.woodFloor = pbr('white_oak_veneer', { size: 1.35, diff: '_diff_2k.jpg', normalScale: 0.31, roughness: 0.69, envMapIntensity: 0.65, mean: OAKC, contrast: 0.95, sat: 0.92, tint: [1.26, 1.17, 1.04], backInk: true });
 
   // Kitchen & utility/services: 60x60cm matte warm-grey porcelain stone tiles
-  M.tileKitchen = pbr('marble_01', { size: 1.6, diff: '_diff_2k.jpg', nor: null, normalScale: 0.55, roughness: 0.42, envMapIntensity: 0.6, mean: LIME, contrast: 0.72, sat: 0.18, tint: [1.08, 1.09, 1.11], backInk: true });
+  M.tileKitchen = pbr('marble_01', { size: 1.6, diff: '_diff_2k.jpg', nor: null, normalScale: 0.48, roughness: 0.87, envMapIntensity: 0.6, mean: LIME, contrast: 0.72, sat: 0.18, tint: [1.08, 1.09, 1.11], backInk: true });
   M.tileKitchen.normalMap = tileNormalTexture({ tileSize: 0.6, nx: 2, ny: 2, groutPx: 3, strength: 0.42 });
 
   // Bathrooms: 45x45cm warm crema/travertine ceramic wall & floor tiles
@@ -382,11 +415,11 @@ export function makeMaterials() {
   M.tileBalcony.normalMap = tileNormalTexture({ tileSize: 0.5, nx: 2, ny: 2, groutPx: 4, strength: 0.5 });
 
   // Interior walls & ceiling: warm off-white matte plaster (Reference B ceiling/wall balance)
-  M.plaster = pbr('plastered_wall', { size: 3.0, normalScale: 0.07, roughness: 0.9, envMapIntensity: 0.35, mean: PLASTER, contrast: 0.38, sat: 0.25, tint: [1.80, 1.77, 1.70], backInk: true });
-  M.ceiling = flat(0xece8df, { roughness: 0.94, envMapIntensity: 0.25, backInk: true });
+  M.plaster = pbr('plastered_wall', { size: 3.0, normalScale: 0.10, roughness: 0.94, envMapIntensity: 0.35, mean: PLASTER, contrast: 0.38, sat: 0.25, tint: [1.70, 1.76, 1.81], backInk: true });
+  M.ceiling = flat(0xf5f4ef, { roughness: 0.94, envMapIntensity: 0.25, backInk: true });
 
   // Exterior facade plaster: warm golden-ochre stucco with horizontal rustication (Reference C)
-  M.facadePlaster = pbr('plastered_wall', { size: 2.8, nor: null, normalScale: 0.45, roughness: 0.85, envMapIntensity: 0.35, mean: PLASTER, contrast: 0.48, sat: 0.65, tint: [1.72, 1.44, 1.04], backInk: true });
+  M.facadePlaster = pbr('plastered_wall', { size: 2.8, nor: null, normalScale: 0.45, roughness: 0.85, envMapIntensity: 0.35, mean: PLASTER, contrast: 0.48, sat: 0.65, tint: [1.37, 1.04, 0.68], backInk: true });
   M.facadePlaster.normalMap = rusticatedNormalTexture(0.46);
 
   // Dressed limestone (Hashmi stone coping, sills, bathroom vanities, Reference C)
@@ -397,19 +430,20 @@ export function makeMaterials() {
 
   // Joinery: rich walnut/mahogany paneled doors (Reference B entrance door) + natural oak cabinetry/furniture
   const OAK = { diff: '_diff_2k.jpg', normalScale: 0.46, roughness: 0.64, envMapIntensity: 0.55, mean: OAKC };
-  M.oak = pbr('white_oak_veneer', { ...OAK, size: 1.1, sat: 0.94, tint: [1.34, 1.26, 1.15], backInk: true });
-  M.oakDoor = pbr('white_oak_veneer', { ...OAK, size: 1.05, roughness: 0.44, sat: 1.0, tint: [0.68, 0.54, 0.42], backInk: true });
-  M.oakLong = pbr('white_oak_veneer', { ...OAK, size: 1.05, rot: Math.PI / 2, sat: 0.92, tint: [1.28, 1.20, 1.08] });
+  M.oak = pbr('white_oak_veneer', { ...OAK, size: 1.1, sat: 0.94, tint: [1.03, 0.91, 0.84], backInk: true });
+  M.oakDoor = pbr('white_oak_veneer', { ...OAK, size: 1.05, roughness: 0.66, sat: 0.92, tint: [0.68, 0.54, 0.42], backInk: true });
+  M.oakLong = pbr('white_oak_veneer', { ...OAK, size: 1.05, rot: Math.PI / 2, sat: 0.92, tint: [1.06, 0.94, 0.87] });
 
   // Leather & Upholstery
-  M.leather = pbr('brown_leather', { size: 0.7, diff: '_albedo_1k.jpg', normalScale: 0.65, roughness: 0.58, mean: HIDE, sat: 0.58, tint: [3.8, 3.6, 2.8] });
-  M.fabricSofa = pbr('plastered_wall', { size: 0.9, normalScale: 0.2, roughness: 0.88, mean: PLASTER, contrast: 0.32, sat: 0.2, tint: [1.66, 1.62, 1.54] });
-  M.fabricBed = pbr('plastered_wall', { size: 1.0, normalScale: 0.14, roughness: 0.86, mean: PLASTER, contrast: 0.24, sat: 0.16, tint: [1.84, 1.82, 1.78] });
-  M.fabricAccent = flat(0x8d7e6c, { roughness: 0.86 });
-  M.rug = pbr('plastered_wall', { size: 1.2, normalScale: 0.24, roughness: 0.94, mean: PLASTER, contrast: 0.4, sat: 0.2, tint: [1.40, 1.36, 1.28] });
+  M.leather = pbr('brown_leather', { size: 0.7, diff: '_albedo_1k.jpg', normalScale: 0.65, roughness: 0.58, mean: HIDE, sat: 0.58, tint: [2.7, 2.3, 1.9] });
+  const cloth = wovenFabric();
+  M.fabricSofa = cloth(0xe6daca);
+  M.fabricBed = cloth(0xf6f4ee);
+  M.fabricAccent = cloth(0x687e75);
+  M.rug = cloth(0xb6aea3);
 
   // Metals, Sanitary, Mirror, Plants, Glass
-  M.bronze = flat(0x2d2824, { roughness: 0.34, metalness: 0.88, envMapIntensity: 1.1 }); // Dark wrought-iron / bronze (Ref C gate)
+  M.bronze = flat(0x6a5140, { roughness: 0.33, metalness: 0.78, envMapIntensity: 1.1 }); // Dark wrought-iron / bronze (Ref C gate)
   M.chrome = flat(0xdce0e4, { roughness: 0.18, metalness: 0.94, envMapIntensity: 1.25 });
   M.mirror = flat(0xe8eef0, { roughness: 0.06, metalness: 0.96, envMapIntensity: 1.4 });
   M.sanitary = flat(0xf7f6f2, { roughness: 0.14, metalness: 0.02, envMapIntensity: 0.95 });
@@ -421,10 +455,11 @@ export function makeMaterials() {
   M.generic = flat(0xd8d2c6, { roughness: 0.9 });
 
   M.glass = inkAware(
-    new THREE.MeshPhysicalMaterial({ color: 0xd8e6e8, roughness: 0.04, metalness: 0.05, transparent: true, opacity: 0.22, depthWrite: false, envMapIntensity: 1.3 }),
+    new THREE.MeshPhysicalMaterial({ color: 0xb8d6df, roughness: 0.095, metalness: 0.08, transparent: true, opacity: 0.15, depthWrite: false, envMapIntensity: 1.3 }),
     { glass: true, ao: 0 }
   );
   M.glass.polygonOffset = false;
+  M.glass.forceSinglePass = true;
 
   return M;
 }

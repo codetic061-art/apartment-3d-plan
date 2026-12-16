@@ -6,28 +6,22 @@ import { CONFIG, DOORS } from './plan.js';
 
 const DEG = Math.PI / 180;
 
-function makeHingedDoorMesh(d, mats, planes, idx) {
+function makeHingedDoorMesh(d, mats, idx) {
   const pivot = new THREE.Group();
   pivot.position.set(d.x, 0.01, -d.n);
 
   const dh = CONFIG.doorHeight - 0.03;
   const leafT = 0.044;
 
-  // Material wrapper preserving shared material while respecting room sweep planes
-  const cloneMat = (base) => {
-    const m = base.clone();
-    m.clippingPlanes = planes;
-    return m;
-  };
-
+  // The room sweep clips ink lines, never the solid door. Share the PBR
+  // materials so their finish shader and the horizontal plan cut stay intact.
   if (d.glazed) {
-    const bronze = cloneMat(mats.bronze);
-    const glass = cloneMat(mats.glass);
+    const { bronze, glass } = mats;
     // Stiles & rails + glass pane
     const addPart = (geo, mat, px, py, pz) => {
       const mesh = new THREE.Mesh(geo, mat);
       mesh.position.set(px, py, pz);
-      mesh.castShadow = true;
+      mesh.castShadow = mat !== glass;
       mesh.receiveShadow = true;
       mesh.userData.doorIndex = idx;
       pivot.add(mesh);
@@ -44,8 +38,8 @@ function makeHingedDoorMesh(d, mats, planes, idx) {
       addPart(new THREE.BoxGeometry(0.11, 0.022, 0.022), bronze, d.w - 0.10, 1.02, s * (leafT / 2 + 0.018));
     }
   } else {
-    const wood = cloneMat(mats.oakDoor);
-    const bronze = cloneMat(mats.bronze);
+    const wood = mats.oakDoor;
+    const bronze = mats.bronze;
     const body = new THREE.Mesh(new THREE.BoxGeometry(d.w, dh, leafT), wood);
     body.position.set(d.w / 2, dh / 2, 0);
     body.castShadow = true;
@@ -71,21 +65,18 @@ function makeHingedDoorMesh(d, mats, planes, idx) {
   return pivot;
 }
 
-function makeSlidingDoorMesh(d, mats, planes, idx) {
+function makeSlidingDoorMesh(d, mats, idx) {
   const group = new THREE.Group();
   group.position.set(d.x, 0.01, -d.n);
 
   const dh = 2.34;
   const leafT = 0.048;
-  const bronze = mats.bronze.clone();
-  bronze.clippingPlanes = planes;
-  const glass = mats.glass.clone();
-  glass.clippingPlanes = planes;
+  const { bronze, glass } = mats;
 
   const addPart = (geo, mat, px, py, pz) => {
     const m = new THREE.Mesh(geo, mat);
     m.position.set(px, py, pz);
-    m.castShadow = true;
+    m.castShadow = mat !== glass;
     m.receiveShadow = true;
     m.userData.doorIndex = idx;
     group.add(m);
@@ -107,17 +98,16 @@ function makeSlidingDoorMesh(d, mats, planes, idx) {
   return group;
 }
 
-export function createDoorSystem(mats, planesFor, collisionWorld) {
+export function createDoorSystem(mats, collisionWorld) {
   const root = new THREE.Group();
   const entries = [];
   const pickMeshes = [];
 
   DOORS.forEach((spec, idx) => {
-    const planes = planesFor(spec.room, true);
     const obj =
       spec.type === 'sliding'
-        ? makeSlidingDoorMesh(spec, mats, planes, idx)
-        : makeHingedDoorMesh(spec, mats, planes, idx);
+        ? makeSlidingDoorMesh(spec, mats, idx)
+        : makeHingedDoorMesh(spec, mats, idx);
     root.add(obj);
     obj.traverse((c) => {
       if (c.isMesh) pickMeshes.push(c);
@@ -188,6 +178,7 @@ export function createDoorSystem(mats, planesFor, collisionWorld) {
     return { id: e.spec.id, open: !isCurrentlyOpen };
   }
 
+  let poseRevision = 0;
   function update(camPos, dt = 1 / 60, mode = 'tour') {
     const step = Math.min(1, dt * 5.2);
     for (const e of entries) {
@@ -209,12 +200,16 @@ export function createDoorSystem(mats, planesFor, collisionWorld) {
         e.target = dist < trigR ? 1 : 0;
       }
 
+      const previous = e.progress;
       if (Math.abs(e.progress - e.target) > 0.001) {
         e.progress += (e.target - e.progress) * step;
       } else {
         e.progress = e.target;
       }
-      applyPose(e);
+      if (e.progress !== previous) {
+        applyPose(e);
+        poseRevision++;
+      }
     }
     syncCollision(mode);
   }
@@ -227,6 +222,8 @@ export function createDoorSystem(mats, planesFor, collisionWorld) {
     pickMeshes,
     update,
     toggleByIndex,
+    get revision() { return poseRevision; },
+    get moving() { return entries.some(e => e.progress !== e.target); },
     getState: () => entries.map((e) => ({ id: e.spec.id, progress: +e.progress.toFixed(2), target: e.target })),
   };
 }

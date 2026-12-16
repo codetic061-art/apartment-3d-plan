@@ -48,6 +48,23 @@ function bevelPad(w, h, d, radius = 0.03, bevel = 0.014) {
   return g;
 }
 
+// Rounded upholstery with smooth normals. Shape once, no runtime deformation.
+function cushion(w, h, d, power = 0.48) {
+  const g = new THREE.SphereGeometry(1, 16, 12);
+  const { position, normal } = g.attributes;
+  const signedPow = (v, a) => Math.sign(v) * Math.pow(Math.abs(v), a);
+  const n = new THREE.Vector3();
+  for (let i = 0; i < position.count; i++) {
+    const { x, y, z } = n.fromBufferAttribute(position, i);
+    position.setXYZ(i, signedPow(x, power) * w / 2, (signedPow(y, power) + 1) * h / 2, signedPow(z, power) * d / 2);
+    n.set(signedPow(x, 2 - power) / w, signedPow(y, 2 - power) / h, signedPow(z, 2 - power) / d).normalize();
+    normal.setXYZ(i, n.x, n.y, n.z);
+  }
+  return g;
+}
+
+// Beds and sofas specify their back (-Z). Fixtures and joinery specify their front (+Z).
+const opposite = { N: 'S', S: 'N', E: 'W', W: 'E' };
 const dirYaw = (dir) => ({ N: 0, S: Math.PI, E: -Math.PI / 2, W: Math.PI / 2 }[dir] ?? 0);
 
 function emitLocal(K, room, mat, geo, cx, y0, cn, dir = 'N', edgeAngle = 35) {
@@ -104,11 +121,11 @@ export function addSofa(K, obs, room, x0, n0, x1, n1, backSide) {
 
   for (let i = 0; i < count; i++) {
     const ox = -innerLen / 2 + 0.02 + cw / 2 + i * (cw + 0.02);
-    const seat = bevelPad(cw, 0.14, seatD - 0.02, 0.04, 0.02);
+    const seat = cushion(cw, 0.15, seatD - 0.02, 0.31);
     seat.translate(ox, 0.30, seatZ);
     emitLocal(K, room, 'fabricSofa', seat, cx, 0, cn, backSide, 45);
 
-    const bc = bevelPad(cw * 0.96, 0.34, 0.14, 0.04, 0.022);
+    const bc = cushion(cw * 0.99, 0.36, 0.155, 0.34);
     bc.rotateX(-0.14);
     bc.translate(ox, 0.42, backZ + backD / 2 + 0.08);
     emitLocal(K, room, 'fabricSofa', bc, cx, 0, cn, backSide, 48);
@@ -116,8 +133,9 @@ export function addSofa(K, obs, room, x0, n0, x1, n1, backSide) {
 
   // Contrast throw pillows at both corners
   for (const side of [-1, 1]) {
-    const p = bevelPad(0.32, 0.28, 0.10, 0.05, 0.022);
-    p.rotateX(-0.18);
+    const p = cushion(0.32, 0.30, 0.14);
+    p.rotateX(-0.22);
+    p.rotateZ(side * -0.12);
     p.rotateY(side * -0.25);
     p.translate(side * (innerLen / 2 - 0.18), 0.46, seatZ - seatD * 0.14);
     emitLocal(K, room, 'fabricAccent', p, cx, 0, cn, backSide, 45);
@@ -148,16 +166,16 @@ function addDiningChair(K, room, cx, cn, dir = 'N') {
   for (const [lx, lz, h] of [[-0.17, -0.17, 0.84], [0.17, -0.17, 0.84], [-0.17, 0.17, seatH], [0.17, 0.17, seatH]]) {
     const leg = new THREE.CylinderGeometry(0.015, 0.011, h, 8);
     leg.translate(lx, h / 2, lz);
-    emitLocal(K, room, 'oak', leg, cx, 0, cn, dir, 45);
+    emitLocal(K, room, 'oak', leg, cx, 0, cn, opposite[dir], 45);
   }
   const seat = bevelPad(0.41, 0.055, 0.40, 0.045, 0.014);
   seat.translate(0, seatH, 0.01);
-  emitLocal(K, room, 'leather', seat, cx, 0, cn, dir, 42);
+  emitLocal(K, room, 'leather', seat, cx, 0, cn, opposite[dir], 42);
 
   const back = bevelPad(0.38, 0.34, 0.055, 0.05, 0.015);
   back.rotateX(-0.08);
   back.translate(0, seatH + 0.06, -0.17);
-  emitLocal(K, room, 'leather', back, cx, 0, cn, dir, 45);
+  emitLocal(K, room, 'leather', back, cx, 0, cn, opposite[dir], 45);
 }
 
 export function addDiningSet(K, obs, room, cx, cn, w = 1.04, d = 2.24) {
@@ -212,7 +230,7 @@ export function addBedSuite(K, obs, room, x0, n0, x1, n1, headDir = 'N', { showN
   emitLocal(K, room, 'oak', hb, cx, 0, cn, headDir, 35);
   const hbPad = bevelPad(width - 0.08, 0.72, 0.06, 0.04, 0.018);
   hbPad.translate(0, 0.34, headZ + 0.055);
-  emitLocal(K, room, 'fabricAccent', hbPad, cx, 0, cn, headDir, 45);
+  emitLocal(K, room, 'fabricSofa', hbPad, cx, 0, cn, headDir, 45);
 
   // Contoured mattress
   const matH = 0.24;
@@ -225,17 +243,22 @@ export function addBedSuite(K, obs, room, x0, n0, x1, n1, headDir = 'N', { showN
   duvet.translate(0, 0.28 + matH - 0.01, length * 0.16);
   emitLocal(K, room, 'fabricAccent', duvet, cx, 0, cn, headDir, 45);
 
+  // Folded top edge of the cover where it meets the pillows.
+  const fold = cushion(width - 0.045, 0.055, 0.19, 0.33);
+  fold.translate(0, 0.57, length * 0.16 - (length - 0.18) * 0.33 + 0.09);
+  emitLocal(K, room, 'fabricBed', fold, cx, 0, cn, headDir, 45);
+
   // Plush angled pillows (single or double)
   const cols = width >= 1.35 ? 2 : 1;
   const pw = cols === 2 ? Math.min(0.58, (width - 0.36) / 2) : Math.min(0.62, width - 0.24);
   const pxOffs = cols === 2 ? [-pw / 2 - 0.06, pw / 2 + 0.06] : [0];
   for (const ox of pxOffs) {
-    const pBack = bevelPad(pw, 0.14, 0.36, 0.06, 0.028);
+    const pBack = cushion(pw, 0.17, 0.39);
     pBack.rotateX(0.32);
     pBack.translate(ox, 0.54, headZ + 0.26);
     emitLocal(K, room, 'fabricBed', pBack, cx, 0, cn, headDir, 48);
 
-    const pFront = bevelPad(pw * 0.78, 0.12, 0.26, 0.05, 0.024);
+    const pFront = cushion(pw * 0.78, 0.13, 0.28);
     pFront.rotateX(0.22);
     pFront.translate(ox, 0.51, headZ + 0.44);
     emitLocal(K, room, 'fabricAccent', pFront, cx, 0, cn, headDir, 48);
@@ -283,7 +306,7 @@ export function addWardrobe(K, obs, room, x0, n0, x1, n1, frontDir = 'E') {
 
   const body = bevelPad(w, 2.36, d - 0.04, 0.015, 0.006);
   body.translate(0, 0, -0.02);
-  emitLocal(K, room, 'oak', body, cx, 0, cn, frontDir, 32);
+  emitLocal(K, room, 'oak', body, cx, 0, cn, opposite[frontDir], 32);
 
   // Recessed articulated wardrobe doors & vertical bronze pulls
   const doors = Math.max(2, Math.round(w / 0.55));
@@ -292,12 +315,12 @@ export function addWardrobe(K, obs, room, x0, n0, x1, n1, frontDir = 'E') {
     const dx = -w / 2 + 0.03 + dw / 2 + i * (dw + 0.03);
     const leaf = bevelPad(dw, 2.22, 0.028, 0.01, 0.005);
     leaf.translate(dx, 0.09, d / 2 - 0.014);
-    emitLocal(K, room, 'oakLong', leaf, cx, 0, cn, frontDir, 35);
+    emitLocal(K, room, 'oakLong', leaf, cx, 0, cn, opposite[frontDir], 35);
 
     const hSide = i % 2 === 0 ? 1 : -1;
     const pull = new THREE.CylinderGeometry(0.008, 0.008, 0.42, 8);
     pull.translate(dx + hSide * (dw / 2 - 0.05), 1.15, d / 2 + 0.016);
-    emitLocal(K, room, 'bronze', pull, cx, 0, cn, frontDir, 45);
+    emitLocal(K, room, 'bronze', pull, cx, 0, cn, opposite[frontDir], 45);
   }
 }
 
@@ -313,11 +336,11 @@ function addCounterRun(K, obs, room, x0, n0, x1, n1, faceDir) {
 
   const cab = bevelPad(w, 0.86, d - 0.03, 0.012, 0.006);
   cab.translate(0, 0, -0.015);
-  emitLocal(K, room, 'oak', cab, cx, 0, cn, faceDir, 35);
+  emitLocal(K, room, 'oak', cab, cx, 0, cn, opposite[faceDir], 35);
 
   const top = bevelPad(w + 0.02, 0.048, d + 0.02, 0.02, 0.01);
   top.translate(0, 0.86, 0.0);
-  emitLocal(K, room, 'stone', top, cx, 0, cn, faceDir, 32);
+  emitLocal(K, room, 'countertop', top, cx, 0, cn, opposite[faceDir], 32);
 
   const bays = Math.max(2, Math.round(w / 0.60));
   const bw = (w - 0.03 * (bays + 1)) / bays;
@@ -325,18 +348,18 @@ function addCounterRun(K, obs, room, x0, n0, x1, n1, faceDir) {
     const bx = -w / 2 + 0.03 + bw / 2 + i * (bw + 0.03);
     const door = bevelPad(bw, 0.68, 0.022, 0.01, 0.004);
     door.translate(bx, 0.12, d / 2 - 0.004);
-    emitLocal(K, room, 'oakLong', door, cx, 0, cn, faceDir, 35);
+    emitLocal(K, room, 'oakLong', door, cx, 0, cn, opposite[faceDir], 35);
 
     const pull = bevelPad(0.016, 0.14, 0.018, 0.004, 0.003);
     pull.translate(bx + bw / 2 - 0.06, 0.66, d / 2 + 0.014);
-    emitLocal(K, room, 'bronze', pull, cx, 0, cn, faceDir, 40);
+    emitLocal(K, room, 'bronze', pull, cx, 0, cn, opposite[faceDir], 40);
   }
 }
 
 function addGooseneckFaucet(K, room, cx, yBase, cn, dir = 'N') {
   const base = new THREE.CylinderGeometry(0.024, 0.028, 0.04, 14);
   base.translate(0, 0.02, 0);
-  emitLocal(K, room, 'chrome', base, cx, yBase, cn, dir, 45);
+  emitLocal(K, room, 'chrome', base, cx, yBase, cn, opposite[dir], 45);
 
   const curve = new THREE.CatmullRomCurve3([
     new THREE.Vector3(0, 0.04, 0),
@@ -346,7 +369,7 @@ function addGooseneckFaucet(K, room, cx, yBase, cn, dir = 'N') {
     new THREE.Vector3(0, 0.18, 0.155),
   ]);
   const spout = new THREE.TubeGeometry(curve, 16, 0.012, 10, false);
-  emitLocal(K, room, 'chrome', spout, cx, yBase, cn, dir, 45);
+  emitLocal(K, room, 'chrome', spout, cx, yBase, cn, opposite[dir], 45);
 }
 
 function addCooktop(K, room, cx, cn, w = 0.64, d = 0.52, dir = 'E') {
@@ -374,7 +397,7 @@ export function addKitchenSuite(K, obs) {
   // West main run
   addCounterRun(K, obs, 'kitchen', -4.78, 5.48, -4.16, 9.64, 'E');
   // South sink counter
-  addCounterRun(K, obs, 'kitchen', -4.16, 5.48, -2.52, 6.08, 'S');
+  addCounterRun(K, obs, 'kitchen', -4.16, 5.48, -2.52, 6.08, 'N');
   // North stove & prep counter
   addCounterRun(K, obs, 'kitchen', -4.16, 9.04, -2.92, 9.64, 'S');
   // Refrigerator / tall pantry cabinet at North-East corner of kitchen
@@ -416,22 +439,22 @@ export function addToilet(K, obs, room, cx, cn, dir = 'W') {
   const bowl = new THREE.LatheGeometry(bowlPts, 20);
   bowl.scale(0.95, 1, 1.18);
   bowl.translate(0, 0, 0.09);
-  emitLocal(K, room, 'sanitary', bowl, cx, 0, cn, dir, 45);
+  emitLocal(K, room, 'sanitary', bowl, cx, 0, cn, opposite[dir], 45);
 
   const seat = bevelPad(0.35, 0.032, 0.42, 0.15, 0.01);
   seat.translate(0, 0.39, 0.09);
-  emitLocal(K, room, 'sanitary', seat, cx, 0, cn, dir, 45);
+  emitLocal(K, room, 'sanitary', seat, cx, 0, cn, opposite[dir], 45);
 
   const tank = bevelPad(0.38, 0.42, 0.17, 0.03, 0.012);
   tank.translate(0, 0.37, -0.19);
-  emitLocal(K, room, 'sanitary', tank, cx, 0, cn, dir, 35);
+  emitLocal(K, room, 'sanitary', tank, cx, 0, cn, opposite[dir], 35);
 
   const btn = new THREE.CylinderGeometry(0.022, 0.022, 0.012, 14);
   btn.translate(0, 0.80, -0.19);
-  emitLocal(K, room, 'chrome', btn, cx, 0, cn, dir, 45);
+  emitLocal(K, room, 'chrome', btn, cx, 0, cn, opposite[dir], 45);
 }
 
-export function addVanityBasin(K, obs, room, x0, n0, x1, n1, frontDir = 'W') {
+export function addVanityBasin(K, obs, room, x0, n0, x1, n1, frontDir = 'W', wallGap = 0) {
   const cx = (x0 + x1) / 2, cn = (n0 + n1) / 2;
   const spanX = Math.abs(x1 - x0), spanN = Math.abs(n1 - n0);
   const ew = frontDir === 'N' || frontDir === 'S';
@@ -440,11 +463,11 @@ export function addVanityBasin(K, obs, room, x0, n0, x1, n1, frontDir = 'W') {
   obs(x0, n0, x1, n1, 0.90);
 
   const cab = bevelPad(w - 0.02, 0.78, d - 0.02, 0.02, 0.008);
-  emitLocal(K, room, 'oak', cab, cx, 0, cn, frontDir, 35);
+  emitLocal(K, room, 'oak', cab, cx, 0, cn, opposite[frontDir], 35);
 
   const slab = bevelPad(w + 0.02, 0.045, d + 0.02, 0.02, 0.01);
   slab.translate(0, 0.78, 0);
-  emitLocal(K, room, 'stone', slab, cx, 0, cn, frontDir, 35);
+  emitLocal(K, room, 'stone', slab, cx, 0, cn, opposite[frontDir], 35);
 
   // Vessel ceramic bowl (LatheGeometry scaled ellipsoid)
   const vesselPts = [
@@ -459,7 +482,7 @@ export function addVanityBasin(K, obs, room, x0, n0, x1, n1, frontDir = 'W') {
   const vessel = new THREE.LatheGeometry(vesselPts, 20);
   vessel.scale(1.1, 1, 0.92);
   vessel.translate(0, 0.825, 0.02);
-  emitLocal(K, room, 'sanitary', vessel, cx, 0, cn, frontDir, 45);
+  emitLocal(K, room, 'sanitary', vessel, cx, 0, cn, opposite[frontDir], 45);
 
   // Chrome mixer tap & slim mirror behind
   const tapCurve = new THREE.CatmullRomCurve3([
@@ -469,11 +492,17 @@ export function addVanityBasin(K, obs, room, x0, n0, x1, n1, frontDir = 'W') {
     new THREE.Vector3(0, 0.98, -d / 2 + 0.19),
   ]);
   const tap = new THREE.TubeGeometry(tapCurve, 12, 0.011, 8, false);
-  emitLocal(K, room, 'chrome', tap, cx, 0, cn, frontDir, 45);
+  emitLocal(K, room, 'chrome', tap, cx, 0, cn, opposite[frontDir], 45);
 
-  const mir = bevelPad(Math.max(0.42, w * 0.84), 0.94, 0.022, 0.02, 0.005);
-  mir.translate(0, 1.04, -d / 2 + 0.012);
-  emitLocal(K, room, 'mirror', mir, cx, 0, cn, frontDir, 35);
+  // Set the backing against the wall, separate from the reflective face.
+  const width = Math.max(0.42, w * 0.84);
+  const back = -d / 2 - wallGap;
+  const frame = new THREE.BoxGeometry(width, 0.94, 0.025);
+  frame.translate(0, 1.51, back + 0.013);
+  emitLocal(K, room, 'bronze', frame, cx, 0, cn, opposite[frontDir], 35);
+  const face = new THREE.PlaneGeometry(width - 0.024, 0.916);
+  face.translate(0, 1.51, back + 0.027);
+  emitLocal(K, room, 'mirror', face, cx, 0, cn, opposite[frontDir], null);
 }
 
 export function addShowerAssembly(K, obs, room, x0, n0, x1, n1, wallDir = 'E') {
