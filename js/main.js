@@ -17,6 +17,8 @@ import { createDoorSystem } from './doors.js';
 
 const params = new URLSearchParams(location.search);
 const CAPTURE = params.has('capture');
+const cleanView = params.has('clean');
+if (cleanView) document.body.classList.add('clean-view');
 const errors = (window.__errors = []);
 window.addEventListener('error', (e) => errors.push(String(e.message)));
 window.addEventListener('unhandledrejection', (e) => errors.push(String(e.reason)));
@@ -331,7 +333,7 @@ function drawTour(s) {
   scene.fog.far = o.fogFar;
   applyFinish(o);
 
-  doorSystem.update(camera.position, CAPTURE ? 1.0 : 1 / 30, s <= 0.12 ? 'sheet' : 'tour');
+  doorSystem.update(camera.position, CAPTURE ? 1.0 : 1 / 30, s <= 0.12 ? 'sheet' : 'tour', CAPTURE && cleanView);
 
   renderFrame();
   updateHud(o.fov, o.y, o.cut);
@@ -379,7 +381,10 @@ function syncUI() {
   if (fpHint) fpHint.classList.toggle('on', isFp);
   if (fpJoystick) fpJoystick.classList.toggle('on', isFp);
   if (ctaFp) ctaFp.classList.toggle('on', viewMode === 'tour' && proxy.s >= 0.96);
-  document.body.classList.toggle('mode-locked', viewMode !== 'tour' && viewMode !== 'sheet');
+  const scrollable = viewMode === 'tour' || viewMode === 'sheet';
+  document.body.classList.toggle('mode-locked', !scrollable);
+  // OrbitControls sets an inline touch-action even when disabled.
+  canvas.style.touchAction = scrollable ? 'pan-y' : 'none';
 }
 
 function killCameraTweens() {
@@ -410,6 +415,41 @@ function animateCameraTo(pos, target, fov) {
     fov, duration: 0.75, ease: 'power3.out',
     onUpdate: () => camera.updateProjectionMatrix(),
   });
+}
+
+// Fit the apartment including the curved terraces in both axes. Only run
+// when entering an overview, leaving the user's own orbit and zoom free.
+function overview(mode) {
+  const portrait = camera.aspect < 0.9;
+  const top = mode === 'top';
+  const iso = mode === 'iso';
+  // The plan also shows dimension strings north and west of the walls.
+  const target = top ? new THREE.Vector3(-0.9, 0, -7) : new THREE.Vector3(0, 0.8, -6.1);
+  const eye = top ? new THREE.Vector3(0, 56, 0.01)
+    : portrait ? new THREE.Vector3(-0.23, iso ? 1.4 : 0.84, 1)
+    : iso ? new THREE.Vector3(-17.5, 15.7, 18.2) : new THREE.Vector3(-9.5, 9.7, 11.7);
+  const fov = top ? 21 : iso ? 24 : 46;
+  const half = Math.tan(THREE.MathUtils.degToRad(fov / 2));
+  const back = eye.clone().normalize();
+  const right = new THREE.Vector3().crossVectors(camera.up, back).normalize();
+  const up = new THREE.Vector3().crossVectors(back, right);
+  let distance = eye.length();
+  const xBounds = top ? [-7.1, 5.1] : [-5, 5];
+  const zBounds = top ? [-16.9, 2.9] : [-14.75, 2.55];
+  const usableHeight = cleanView ? 0.93 : portrait ? 0.68 : 0.78;
+  for (const x of xBounds) for (const z of zBounds) {
+    for (const y of [GROUND_Y, CONFIG.wallHeight + CONFIG.ceilingThickness]) {
+      const corner = new THREE.Vector3(x, y, z).sub(target);
+      const width = Math.abs(corner.dot(right)) / (0.93 * camera.aspect);
+      const height = Math.abs(corner.dot(up)) / usableHeight;
+      distance = Math.max(distance, corner.dot(back) + Math.max(width, height) / half);
+    }
+  }
+  controls.minDistance = top ? 8 : iso ? 4 : 1.6;
+  controls.maxDistance = Math.max(top ? 90 : 58, distance * 1.25);
+  controls.maxPolarAngle = Math.PI * 0.485;
+  CUT.constant = top && finishMode !== 'pbr' ? CUT_PLAN : CUT_OPEN;
+  animateCameraTo(target.clone().addScaledVector(back, distance).toArray(), target.toArray(), fov);
 }
 
 function setMode(mode) {
@@ -461,35 +501,14 @@ function setMode(mode) {
     scene.fog.near = 180;
     scene.fog.far = 420;
 
-    if (mode === 'orbit') {
-      if (activeRoomKey === 'all') {
-        ceilingVisible = false;
-        controls.minDistance = 1.6;
-        controls.maxDistance = 58;
-        controls.maxPolarAngle = Math.PI * 0.485;
-        CUT.constant = CUT_OPEN;
-        animateCameraTo([-9.5, 10.5, 5.5], [0.0, 0.8, -6.2], 46);
-      } else {
-        focusRoom(activeRoomKey);
-        return;
-      }
-    } else if (mode === 'iso') {
-      activeRoomKey = 'all';
-      ceilingVisible = false;
-      controls.minDistance = 4;
-      controls.maxDistance = 58;
-      controls.maxPolarAngle = Math.PI * 0.485;
-      CUT.constant = CUT_OPEN;
-      animateCameraTo([-17.5, 16.5, 12.0], [0.0, 0.8, -6.2], 24);
-    } else if (mode === 'top') {
-      activeRoomKey = 'all';
-      ceilingVisible = false;
-      controls.minDistance = 8;
-      controls.maxDistance = 90;
-      controls.maxPolarAngle = Math.PI * 0.485;
-      CUT.constant = finishMode === 'pbr' ? CUT_OPEN : CUT_PLAN;
-      animateCameraTo([0.0, 56.0, -6.01], [0.0, 0.0, -6.0], 21);
+    if (mode === 'orbit' && activeRoomKey !== 'all') {
+      focusRoom(activeRoomKey);
+      return;
     }
+    activeRoomKey = 'all';
+    document.getElementById('focus-room').value = 'all';
+    ceilingVisible = false;
+    overview(mode);
   }
   syncUI();
 }
@@ -741,10 +760,17 @@ async function boot() {
   }
 
   window.addEventListener('resize', () => {
+    const portrait = rig.portrait;
     layout();
     drawn = -1;
-    if (CAPTURE) drawTour(proxy.s);
+    if (viewMode === 'tour' || viewMode === 'sheet') {
+      if (CAPTURE) drawTour(proxy.s);
+    } else if (controls.enabled && activeRoomKey === 'all' && portrait !== rig.portrait) {
+      overview(viewMode);
+    } else if (CAPTURE) tick();
   });
+
+  if (cleanView && ['iso', 'top', 'orbit'].includes(params.get('view'))) setMode(params.get('view'));
 
   window.__state = () => ({
     ...last,

@@ -229,12 +229,12 @@ export function makeRig(aspect) {
   const pyaw = glide([
     [s3, 0.0],
     [0.18, 0.0],
-    [0.20, 0.95],
-    [0.225, 0.55],
+    [0.20, portrait ? 1.38 : 0.95],
+    [0.225, portrait ? 1.28 : 0.55],
     [0.25, 1.57],
     [0.28, 1.57],
     [0.31, 0.0],
-    [0.34, -0.35],
+    [0.34, portrait ? 0.36 : -0.35],
     [0.365, 0.65],
     [0.385, -1.57],
     [0.405, 0.05],
@@ -268,9 +268,11 @@ export function makeRig(aspect) {
 
   const ppitch = track([
     [s3, -LAND_ELEV * rad],
+    ...(portrait ? [[0.18, -5 * rad, io], [0.205, -12 * rad, io], [0.23, -12 * rad]] : []),
     [0.28, -5 * rad, lin],
     [0.31, -80 * rad, io],
-    [0.34, -5 * rad, io],
+    [0.34, (portrait ? -17 : -5) * rad, io],
+    ...(portrait ? [[0.365, -15 * rad, io], [0.385, -5 * rad, io]] : []),
     [0.45, -4 * rad, lin],
     [0.48, -80 * rad, io],
     [0.51, -5 * rad, io],

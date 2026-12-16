@@ -179,7 +179,7 @@ export function createDoorSystem(mats, collisionWorld) {
   }
 
   let poseRevision = 0;
-  function update(camPos, dt = 1 / 60, mode = 'tour') {
+  function update(camPos, dt = 1 / 60, mode = 'tour', frameCapture = false) {
     const step = Math.min(1, dt * 5.2);
     for (const e of entries) {
       if (e.overrideTimer > 0) {
@@ -197,7 +197,12 @@ export function createDoorSystem(mats, collisionWorld) {
         // Scroll Tour & First-Person: stay neatly closed when far, smoothly swing/slide open on approach
         const dist = camPos ? Math.hypot(camPos.x - e.closedCx, camPos.z - e.closedCz) : 99;
         const trigR = e.spec.type === 'sliding' ? 3.1 : 2.25;
-        e.target = dist < trigR ? 1 : 0;
+        if (frameCapture) {
+          // A frame can be sampled in either direction, without a previous pose.
+          e.target = 1 - THREE.MathUtils.smoothstep(dist, trigR * 0.55, trigR);
+        } else {
+          e.target = dist < trigR ? 1 : 0;
+        }
       }
 
       const previous = e.progress;

@@ -191,3 +191,8 @@ h1 em { font-style: italic; }
 @media (prefers-reduced-motion: reduce) {
   .cue i { animation: none; }
 }
+
+/* ?clean keeps the same 3D scene and input handlers for vertical recording. */
+body.clean-view > :is(#bar, .overlay, #rail, #controls, #fp-hint, #fp-joystick, #measure-badge, #grain) {
+  display: none !important;
+}
